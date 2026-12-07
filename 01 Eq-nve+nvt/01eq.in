@@ -1,0 +1,80 @@
+variable            filename1 index  01eq
+log                 ${filename1}.log
+
+variable            T0       equal 298      
+variable            T1       equal 298      
+variable            P0       equal 0.1   #0.1 atm约等于10 kPa
+variable            P1       equal 0.1
+variable            interval equal 5000  
+variable            Timestep equal 1000      #时间步长，unit：fs
+variable            Tdamp    equal 100*${Timestep} 
+variable            Pdamp    equal 1000*${Timestep} 
+
+# ------------------------ INITIALIZATION ----------------------------
+echo                screen
+units               real
+dimension           3
+boundary            p p p
+atom_style          ellipsoid   #椭球型颗粒
+
+#################### CGMD potential parameters #################
+include             CGMD-potential-parameters-1000-100A.dat   #读入CGMD的势函数参数
+
+#################### creat simulation box and CGMD particle size #################
+lattice             sc    1030         #简单立方晶格（SC），其晶格常数（即单胞边长）为 xxx A
+region              box   block 0 15 0 15 0 15    #创建 n×n×n 晶胞的盒子
+create_box          1     box
+create_atoms        1     region box
+
+set                 type  1 mass  ${Mass}             #颗粒1的摩尔质量 g/mol
+set                 type  1 shape ${Sx} ${Sy} ${Sz}   #Sx,Sy,Sz = 3 diameters of ellipsoid (distance units)
+group               ill   type   1
+set                 group ill    quat/random 29898    # 随机初始化椭球取向（随机种子29898）
+
+#################### set CGMD potential #################
+pair_style          gayberne  ${gamma}  ${upslion}  ${mu}  ${cutoff}  #设置改进的GB势
+pair_coeff          1  1  ${epsilon} ${sigma} ${epsilona} ${epsilonb} ${epsilonc} ${epsilona} ${epsilonb} ${epsilonc} ${cutoff}
+
+neighbor            100.0 bin       #邻近列表更新半径10 Å，bin搜索方式
+neigh_modify        delay 0 every 10 check yes 
+
+
+variable            dof equal count(ill)
+compute             rot ill temp/asphere    #基于旋转自由度的温度计算
+compute_modify      rot extra/dof ${dof}    #关联自由度数
+
+thermo              ${interval}
+thermo_style        custom step temp press vol lx ly lz density c_rot evdwl ke pe etotal cpu
+thermo_modify       temp rot                  #温度数据来自旋转计算
+
+variable            ad atom c_diameter[1]/2   #椭球a轴半径
+variable            bd atom c_diameter[2]/2
+variable            cd atom c_diameter[3]/2
+
+compute             q  all property/atom quatw quati quatj quatk        # 提取每个椭球颗粒的四元数（Quaternion），用于表示颗粒的旋转取向。四元数由四个分量组成：quatw（标量部分）、quati、quatj、quatk（矢量部分）
+compute             diameter all property/atom shapex shapey shapez     # 提取椭球尺寸，即颗粒在三个方向上的直径。
+dump                1  all custom ${interval}  ${filename1}.dump id type x y z &
+                                     c_q[1] c_q[2] c_q[3] c_q[4] &
+                                     v_ad v_bd v_cd c_diameter[1] c_diameter[2] c_diameter[3]
+dump_modify         1 colname c_q[1] quatw colname c_q[2] quati colname c_q[3] quatj colname c_q[4] quatk &
+                                     colname c_diameter[1] shapex colname c_diameter[2] shapey colname c_diameter[3] shapez
+#colname关键字可用于更改转储样式，dump_modify 为输出文件中的列指定易读的名称。主要意义：使输出文件更直观，便于后续用可视化工具（如OVITO、VMD）解析
+
+velocity            all create ${T0} 87287 dist gaussian 
+timestep            ${Timestep}      
+
+
+fix                 1 all nve/asphere
+run                 500000
+write_data          ${filename1}-nve.data
+write_restart       ${filename1}-nve.restart
+unfix               1
+
+
+fix                 1   all nvt/asphere temp  ${T0}  ${T0} ${Tdamp}  #Tdamp一般设置为100*timestep。
+fix_modify          1   temp rot              #温度基于旋转自由度计算
+run                 500000
+write_data          ${filename1}-nvt.data
+write_restart       ${filename1}-nvt.restart
+unfix               1
+
