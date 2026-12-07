@@ -1,0 +1,133 @@
+variable   			filename1           index     1us-50kpa-yz-shear 
+log    				${filename1}.log  
+
+variable            T0       equal 298      
+variable            T1       equal 298      
+variable            P0       equal 0.5 
+variable            P1       equal 0.5
+variable            Timestep equal 1000      #时间步长，unit：fs
+variable            Tdamp    equal 100*${Timestep} 
+variable            Pdamp    equal 1000*${Timestep} 
+
+
+variable            total_strain        equal     0.2             #总应变
+variable   			strain_rate     	equal     0.000000001     ##strain rate： 0.000000001 /fs = 1 /us
+variable            total_time          equal     1*${total_strain}/(${strain_rate}*${Timestep})            #跑的总步数
+variable            interval            equal     ${total_time}/200            
+# ------------------------ INITIALIZATION ----------------------------
+echo                screen
+units               real
+dimension           3
+boundary            p p p
+atom_style          ellipsoid   #椭球型颗粒
+
+#################### CGMD potential parameters #################
+include             CGMD-potential-parameters-1000-100A.dat    #读入CGMD的势函数参数
+
+#################### set CGMD potential #################
+pair_style          gayberne  ${gamma}  ${upslion}  ${mu}  ${cutoff}  #设置改进的GB势
+
+neighbor            100 bin       #邻近列表更新半径10 Å，bin搜索方式
+neigh_modify        delay 0 every 10 check yes 
+
+read_data           02eq-p-50kpa.data
+change_box          all  triclinic             #允许盒子变形
+
+set                 type  1 mass  ${Mass}             #颗粒1的摩尔质量 g/mol
+group               ill   type   1
+
+pair_coeff          1  1  ${epsilon} ${sigma} ${epsilona} ${epsilonb} ${epsilonc} ${epsilona} ${epsilonb} ${epsilonc} ${cutoff}
+
+# ----------------------- Equilibration ----------------------------
+# Store final cell length for strain calculations
+variable 		xtmp equal lx
+variable 		lx0 equal ${xtmp}
+variable 		ytmp equal ly
+variable 		ly0 equal ${ytmp}
+variable 		ztmp equal lz
+variable 		lz0 equal ${ztmp}
+variable        vol equal  vol
+
+# ----------------------- DEFORMATION ----------------------------
+reset_timestep	0
+timestep 		${Timestep}
+
+variable        dof equal count(ill)
+compute         temp_trasl  all  temp                      # 计算平动温度
+compute         press_trasl all  pressure temp_trasl       # 计算平动压力
+
+
+fix             2 all npt/asphere temp ${T0} ${T1} ${Tdamp}  z ${P0} ${P1} ${Pdamp} couple none drag 1  
+#drag是增加一个额外的阻尼减少不必要的Nose/Hoover的震动，y、z围压为0.1MPa，x的压强不控制 
+#couple none 允许 $x, y, z$ 三个方向独立伸缩来维持压力。如果耦合（couple xyz），在剪切导致某个方向受压时，其他方向会产生不自然的联动
+fix             3 all deform 1 yz erate ${strain_rate} units box remap v  
+#remap v：将原子的速度映射到变形的盒子上，适合流体或土体模拟
+
+compute_modify  2_temp extra/dof ${dof}          # 关联自由度数
+fix_modify      2      press press_trasl         # 压力数据来自平动计算
+# Output strain and stress info to file
+# for units metal, pressure is in [bars] = 100 [kPa] = 1/10000 [GPa]，for real, 1atm=101kpa
+# p2, p3, p4 are in GPa
+variable        d0 equal "yz/v_lz0"
+variable 		d1 equal "(lx - v_lx0)/v_lx0"      #strain计算   
+variable 		d2 equal "(ly - v_ly0)/v_ly0"
+variable 		d3 equal "(lz - v_lz0)/v_lz0"
+
+variable        p00 equal "v_d0"     #剪切应变
+variable 		p10 equal "v_d1" 
+variable 		p20 equal "v_d2"
+variable 		p30 equal "v_d3"
+
+variable        p1 equal "-pxx*101.325"    #stress, units is kPa，单位换算,压为正值
+variable        p2 equal "-pyy*101.325"
+variable        p3 equal "-pzz*101.325"
+variable        pxy equal "-pxy*101.325"
+variable        pxz equal "-pxz*101.325"
+variable        pyz equal "-pyz*101.325"
+
+#variable 		p1 equal "pxx*1.01325e-4"    #stress, units is GPa，单位换算,压为正值
+#variable 		p2 equal "pyy*1.01325e-4"
+#variable 		p3 equal "pzz*1.01325e-4"
+
+# ----------------------- y-direction-Poisson's ratio  ----------------------------
+variable        pryx equal "-v_d1/v_d2"       #垂直方向的应变（横向应变）与荷载方向的应变（轴向应变）的比值，dy/dx
+variable        pryz equal "-v_d3/v_d2"       #垂直方向的应变（横向应变）与荷载方向的应变（轴向应变）的比值，dz/dx
+fix             ratio   all ave/time  1 1 ${interval} v_pryx v_pryz file ${filename1}-pratio.dat
+
+# ----------------------- energy ----------------------------
+  
+variable 		epair        equal epair
+variable 		ebond        equal ebond
+variable 		eangle       equal eangle
+variable 		ke           equal ke  
+variable 		pe           equal pe
+variable 		etotal       equal etotal
+fix 			output_thermo all ave/time  1 1 ${interval} v_epair  v_ebond  v_eangle v_ke  v_pe  v_etotal file ${filename1}-thermo.dat    #计算能量
+fix 			output_E all ave/time  1 1 ${interval} v_ke  v_pe  v_etotal file ${filename1}-total-E.dat 
+
+# ----------------------- COMPUTE ----------------------------
+fix             6 all ave/time  1 1 ${interval} v_p00 v_p10 v_p20 v_p30 v_p1 v_p2 v_p3 v_pxy v_pxz v_pyz file ${filename1}_all_stress.dat  #输出的.txt 文件4列分别是3个方向的应变，x向应力，y向应力，z向应力,可做应力应变曲线
+fix             7 all ave/time  1 1 ${interval} v_p00 v_pyz file  ${filename1}-stress.dat
+fix             8 all ave/time  1 1 ${interval} v_xtmp v_ytmp v_ztmp v_vol file ${filename1}-box.dat 
+
+variable            ad atom c_diameter[1]/2   #椭球a轴半径
+variable            bd atom c_diameter[2]/2
+variable            cd atom c_diameter[3]/2
+
+compute             q  all property/atom quatw quati quatj quatk        # 提取每个椭球颗粒的四元数（Quaternion），用于表示颗粒的旋转取向。四元数由四个分量组成：quatw（标量部分）、quati、quatj、quatk（矢量部分）
+compute             diameter all property/atom shapex shapey shapez     # 提取椭球尺寸，即颗粒在三个方向上的直径。
+dump                1  all custom ${interval}  ${filename1}.dump id type x y z &
+                                     c_q[1] c_q[2] c_q[3] c_q[4] &
+                                     v_ad v_bd v_cd c_diameter[1] c_diameter[2] c_diameter[3]
+dump_modify         1 colname c_q[1] quatw colname c_q[2] quati colname c_q[3] quatj colname c_q[4] quatk &
+                                     colname c_diameter[1] shapex colname c_diameter[2] shapey colname c_diameter[3] shapez
+#colname关键字可用于更改转储样式，dump_modify 为输出文件中的列指定易读的名称。主要意义：使输出文件更直观，便于后续用可视化工具（如OVITO、VMD）解析
+
+thermo 			${interval}
+thermo_style	custom step vol density temp lx ly lz press epair  ebond  eangle ke pe  etotal  
+
+
+run				${total_time}    #故总应变为0.3, 1200ps,一步代表0.001应变
+
+write_data      ${filename1}.data
+write_restart   ${filename1}.restart

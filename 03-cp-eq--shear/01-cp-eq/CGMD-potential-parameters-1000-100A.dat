@@ -1,0 +1,16 @@
+#################### CGMD potential parameters #################
+variable            gamma    equal 0.5
+variable            upslion  equal 1
+variable            mu       equal 2
+variable            cutoff   equal 1200     #unit:A
+
+variable            epsilon  equal 1
+variable            sigma    equal 22.4897    #unit:A
+variable            epsilona equal 0.0365
+variable            epsilonb equal 0.0365
+variable            epsilonc equal 3.9290
+
+variable            Sx       equal 1003.554       #椭球体的直径大小
+variable            Sy       equal 1003.554 
+variable            Sz       equal 100.721 
+variable            Mass     equal 80492143.523   #颗粒的摩尔质量 unit:g/mol
